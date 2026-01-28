@@ -2,10 +2,14 @@ name: Publish All Packages
 
 on:
   workflow_dispatch:
+  schedule:
+    # Run at 2pm PST (10pm UTC) on Jan 28
+    - cron: '0 22 28 1 *'
 
 jobs:
   publish:
     runs-on: ubuntu-latest
+    timeout-minutes: 360
     steps:
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -40,8 +44,11 @@ jobs:
           TOTAL=${#PACKAGES[@]}
           SUCCESS=0
           FAILED=0
+          SKIPPED=0
           SCOPED=0
+          RATE_LIMITED=0
           RESULTS=""
+          DELAY=60
 
           for i in "${!PACKAGES[@]}"; do
             PKG="${PACKAGES[$i]}"
@@ -71,17 +78,61 @@ jobs:
               SUCCESS=$((SUCCESS + 1))
               cd /tmp
               rm -rf "/tmp/$PKG"
-              sleep 10
+              echo "Waiting ${DELAY}s before next publish..."
+              sleep $DELAY
               continue
             }
 
-            echo "First attempt failed: $OUTPUT"
+            echo "First attempt output: $OUTPUT"
+
+            # Rate limited - wait longer and retry once
+            if echo "$OUTPUT" | grep -qiE "429|rate limit"; then
+              echo "Rate limited! Waiting 120s before retry..."
+              RATE_LIMITED=$((RATE_LIMITED + 1))
+              sleep 120
+              OUTPUT=$(npm publish --access public 2>&1) && {
+                echo "SUCCESS (after retry): $PKG"
+                RESULTS="$RESULTS\nOK (retry): $PKG"
+                SUCCESS=$((SUCCESS + 1))
+                cd /tmp
+                rm -rf "/tmp/$PKG"
+                sleep $DELAY
+                continue
+              }
+              # Still rate limited? Try scoped
+              if echo "$OUTPUT" | grep -qiE "429|rate limit"; then
+                echo "Still rate limited. Trying scoped..."
+                sed -i "s/\"name\": \"$PKG\"/\"name\": \"@lxgicstudios\/$PKG\"/" package.json
+                sleep 60
+                OUTPUT=$(npm publish --access public 2>&1) && {
+                  echo "SUCCESS (scoped after rate limit): @lxgicstudios/$PKG"
+                  RESULTS="$RESULTS\nOK (scoped): @lxgicstudios/$PKG"
+                  SUCCESS=$((SUCCESS + 1))
+                  SCOPED=$((SCOPED + 1))
+                  cd /tmp
+                  rm -rf "/tmp/$PKG"
+                  sleep $DELAY
+                  continue
+                }
+              fi
+            fi
+
+            # Already published - skip
+            if echo "$OUTPUT" | grep -qiE "previously published|cannot publish over|already exists"; then
+              echo "SKIPPED (already published): $PKG"
+              RESULTS="$RESULTS\nSKIP: $PKG"
+              SKIPPED=$((SKIPPED + 1))
+              cd /tmp
+              rm -rf "/tmp/$PKG"
+              sleep 5
+              continue
+            fi
 
             # If 403/name taken, retry with scope
             if echo "$OUTPUT" | grep -qiE "403|forbidden|name.*taken|not allowed"; then
-              echo "Retrying as @lxgicstudios/$PKG..."
-              # Update package.json name to scoped
+              echo "Name taken. Retrying as @lxgicstudios/$PKG..."
               sed -i "s/\"name\": \"$PKG\"/\"name\": \"@lxgicstudios\/$PKG\"/" package.json
+              sleep 30
               OUTPUT2=$(npm publish --access public 2>&1) && {
                 echo "SUCCESS (scoped): @lxgicstudios/$PKG"
                 RESULTS="$RESULTS\nOK (scoped): @lxgicstudios/$PKG"
@@ -89,7 +140,7 @@ jobs:
                 SCOPED=$((SCOPED + 1))
                 cd /tmp
                 rm -rf "/tmp/$PKG"
-                sleep 10
+                sleep $DELAY
                 continue
               }
               echo "Scoped attempt also failed: $OUTPUT2"
@@ -101,7 +152,7 @@ jobs:
             FAILED=$((FAILED + 1))
             cd /tmp
             rm -rf "/tmp/$PKG"
-            sleep 10
+            sleep $DELAY
           done
 
           echo ""
@@ -110,6 +161,8 @@ jobs:
           echo "========================================"
           echo "Total: $TOTAL"
           echo "Success: $SUCCESS (of which $SCOPED were scoped)"
+          echo "Skipped: $SKIPPED (already published)"
           echo "Failed: $FAILED"
+          echo "Rate limited: $RATE_LIMITED times"
           echo ""
           echo -e "DETAILS:$RESULTS"
