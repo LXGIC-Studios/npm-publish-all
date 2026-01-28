@@ -1,0 +1,115 @@
+name: Publish All Packages
+
+on:
+  workflow_dispatch:
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Publish all packages
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          PACKAGES=(
+            ai-a11y ai-adr ai-alias ai-animation ai-api-docs ai-audit-fix ai-auth-check
+            ai-backup-script ai-bundle-check ai-cache-strategy ai-changelog ai-cloudflare
+            ai-code-review ai-codemod ai-comment ai-component ai-core-vitals ai-cors
+            ai-cover-letter ai-coverage-boost ai-cron-gen ai-csp ai-css-to-tailwind
+            ai-dark-mode ai-data-transform ai-diagram ai-diff-summary ai-docker-compose
+            ai-docs ai-e2e-gen ai-email-template ai-env-sync ai-error-handler ai-eslint-config
+            ai-explain ai-form ai-github-action ai-husky ai-image-optimize ai-index
+            ai-interview ai-landing ai-lazy-load ai-lighthouse ai-logger ai-merge-resolve
+            ai-middleware ai-mock-data ai-monitoring ai-monorepo ai-naming ai-next-config
+            ai-nginx ai-onboard ai-permission ai-pitch ai-pr-desc ai-prefetch ai-prisma-gen
+            ai-query-optimize ai-queue ai-rate-limit ai-readme ai-redis-schema ai-refactor
+            ai-regex ai-release ai-release-notes ai-responsive ai-rest-to-graphql ai-roast
+            ai-schema ai-script ai-secret-scan ai-seed ai-snapshot-test ai-snippet ai-social
+            ai-socket ai-sql ai-sql-check ai-stash-name ai-storybook ai-supabase-gen
+            ai-swagger ai-tailwind ai-terraform ai-test-gen ai-theme ai-toxic-check
+            ai-tsconfig ai-type-gen ai-upload ai-validator ai-vercel-config ai-webhook
+            ai-wiki ai-xss-check
+          )
+
+          TOTAL=${#PACKAGES[@]}
+          SUCCESS=0
+          FAILED=0
+          SCOPED=0
+          RESULTS=""
+
+          for i in "${!PACKAGES[@]}"; do
+            PKG="${PACKAGES[$i]}"
+            NUM=$((i + 1))
+            echo "========================================"
+            echo "[$NUM/$TOTAL] Processing: $PKG"
+            echo "========================================"
+
+            # Clone the repo
+            if ! git clone --depth 1 "https://github.com/LXGIC-Studios/$PKG.git" "/tmp/$PKG" 2>&1; then
+              echo "FAILED to clone $PKG"
+              RESULTS="$RESULTS\nFAIL (clone): $PKG"
+              FAILED=$((FAILED + 1))
+              continue
+            fi
+
+            cd "/tmp/$PKG"
+
+            # Install deps
+            npm install --ignore-scripts 2>&1 || true
+
+            # Try publish as-is
+            echo "Attempting: npm publish --access public"
+            OUTPUT=$(npm publish --access public 2>&1) && {
+              echo "SUCCESS: $PKG"
+              RESULTS="$RESULTS\nOK: $PKG"
+              SUCCESS=$((SUCCESS + 1))
+              cd /tmp
+              rm -rf "/tmp/$PKG"
+              sleep 10
+              continue
+            }
+
+            echo "First attempt failed: $OUTPUT"
+
+            # If 403/name taken, retry with scope
+            if echo "$OUTPUT" | grep -qiE "403|forbidden|name.*taken|not allowed"; then
+              echo "Retrying as @lxgicstudios/$PKG..."
+              # Update package.json name to scoped
+              sed -i "s/\"name\": \"$PKG\"/\"name\": \"@lxgicstudios\/$PKG\"/" package.json
+              OUTPUT2=$(npm publish --access public 2>&1) && {
+                echo "SUCCESS (scoped): @lxgicstudios/$PKG"
+                RESULTS="$RESULTS\nOK (scoped): @lxgicstudios/$PKG"
+                SUCCESS=$((SUCCESS + 1))
+                SCOPED=$((SCOPED + 1))
+                cd /tmp
+                rm -rf "/tmp/$PKG"
+                sleep 10
+                continue
+              }
+              echo "Scoped attempt also failed: $OUTPUT2"
+              RESULTS="$RESULTS\nFAIL: $PKG ($OUTPUT2)"
+            else
+              RESULTS="$RESULTS\nFAIL: $PKG ($OUTPUT)"
+            fi
+
+            FAILED=$((FAILED + 1))
+            cd /tmp
+            rm -rf "/tmp/$PKG"
+            sleep 10
+          done
+
+          echo ""
+          echo "========================================"
+          echo "PUBLISH SUMMARY"
+          echo "========================================"
+          echo "Total: $TOTAL"
+          echo "Success: $SUCCESS (of which $SCOPED were scoped)"
+          echo "Failed: $FAILED"
+          echo ""
+          echo -e "DETAILS:$RESULTS"
